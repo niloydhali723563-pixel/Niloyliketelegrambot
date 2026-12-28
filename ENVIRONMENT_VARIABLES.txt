@@ -1,0 +1,20 @@
+ENVIRONMENT VARIABLES
+
+This bot reads these variables from its runtime environment:
+
+1. BOT_TOKEN
+   Your NEW Telegram bot token from BotFather.
+
+2. UPSTASH_REDIS_REST_URL
+   Your Upstash Redis REST URL.
+
+3. UPSTASH_REDIS_REST_TOKEN
+   Your NEW Upstash Redis REST token.
+
+Also configure OWNER_ID and CRON_SECRET as described in README.md.
+
+SECURITY:
+The credentials previously pasted into chat should be considered exposed.
+Revoke/rotate the Telegram bot token and Upstash REST token before deployment.
+Do not place real credentials in this ZIP, source code, or a public repository.
+Set the new values in your hosting provider's Environment Variables dashboard.

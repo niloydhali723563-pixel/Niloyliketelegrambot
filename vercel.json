@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "functions": {
+    "api/index.py": {
+      "runtime": "python3.12"
+    }
+  },
+  "routes": [
+    { "src": "/webhook", "dest": "/api/index.py" },
+    { "src": "/set_webhook", "dest": "/api/index.py" },
+    { "src": "/set-webhook", "dest": "/api/index.py" },
+    { "src": "/cleanup", "dest": "/api/index.py" },
+    { "src": "/api/(.*)", "dest": "/api/index.py" },
+    { "src": "/api", "dest": "/api/index.py" }
+  ],
+  "crons": [
+    { "path": "/cleanup", "schedule": "* * * * *" }
+  ]
+}
