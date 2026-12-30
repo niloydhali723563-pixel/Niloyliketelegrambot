@@ -119,14 +119,11 @@ def first_start(msg):
                     inc(creditkey(ref), 3)
                     inc("stats:referrals", 1)
                     send(ref, f"🎉 New referral! +3 credits. Balance: {get(creditkey(ref))}")
-    send(
-        msg["chat"]["id"],
-        "Welcome to Niloy Bot! 👇\n\nIMPORTANT: Any file you receive from this bot will be automatically deleted after 5 minutes. Please save it before then.",
-        home(),
-    )
+    send(msg["chat"]["id"], "Welcome to Niloy Bot! 👇", home())
 
 def broadcast_message(admin_chat, message):
-    if not message.strip():
+    message = message.strip()
+    if not message:
         send(admin_chat, "Broadcast message cannot be empty.")
         return
     users = redis(["SMEMBERS", "bot:users"]) or []
@@ -145,6 +142,31 @@ def command(msg):
     text = msg.get("text","").strip(); parts = text.split()
     cmd = parts[0].split("@")[0].lower()
     if cmd == "/start": first_start(msg); return
+    if cmd == "/broadcast":
+        if not owner(uid):
+            send(chat, "⛔ Access Denied")
+            return
+        if len(parts) > 1:
+            broadcast_message(chat, text.split(maxsplit=1)[1])
+        else:
+            setv(f"broadcast:pending:{uid}", "1")
+            send(chat, "Send the broadcast text now. Use /cancelbroadcast to cancel.")
+        return
+    if cmd == "/cancelbroadcast":
+        if not owner(uid):
+            send(chat, "⛔ Access Denied")
+            return
+        redis(["DEL", f"broadcast:pending:{uid}"])
+        send(chat, "Broadcast cancelled.")
+        return
+    if owner(uid) and get(f"broadcast:pending:{uid}"):
+        if text.startswith("/"):
+            redis(["DEL", f"broadcast:pending:{uid}"])
+            send(chat, "Broadcast cancelled because a command was received.")
+            return
+        redis(["DEL", f"broadcast:pending:{uid}"])
+        broadcast_message(chat, text)
+        return
     if cmd == "/admin":
         if not owner(uid): send(chat,"⛔ Access Denied")
         else: send(chat,"NILOY ADMIN PANEL",adminmenu())
@@ -182,31 +204,6 @@ def command(msg):
         send(chat,f"Updated {target}. New balance: {updated}")
         send(int(target),f"Your credit balance is now {updated}.")
         return
-    if cmd == "/broadcast":
-        if not owner(uid):
-            send(chat, "⛔ Access Denied")
-            return
-        if len(parts) > 1:
-            broadcast_message(chat, " ".join(parts[1:]))
-        else:
-            setv(f"broadcast:pending:{uid}", "1")
-            send(chat, "Send the broadcast message now. Use /cancelbroadcast to cancel.")
-        return
-    if cmd == "/cancelbroadcast":
-        if not owner(uid):
-            send(chat, "⛔ Access Denied")
-            return
-        redis(["DEL", f"broadcast:pending:{uid}"])
-        send(chat, "Broadcast cancelled.")
-        return
-    if owner(uid) and get(f"broadcast:pending:{uid}"):
-        if text.startswith("/"):
-            redis(["DEL", f"broadcast:pending:{uid}"])
-            send(chat, "Broadcast cancelled because a command was received.")
-            return
-        redis(["DEL", f"broadcast:pending:{uid}"])
-        broadcast_message(chat, text)
-        return
     if cmd == "/help": send(chat,"Use /start to open the menu.")
 
 def callback(q):
@@ -218,7 +215,7 @@ def callback(q):
     if data == "menu:home":
         edit(
             chat, mid,
-            "Welcome to Niloy Bot! 👇\n\nIMPORTANT: Any file you receive from this bot will be automatically deleted after 5 minutes. Please save it before then.",
+            "Welcome to Niloy Bot! 👇",
             home(),
         )
     elif data == "menu:holo":
@@ -238,7 +235,7 @@ def callback(q):
             return redis.call('DECRBY', KEYS[1], 3)
             """
             remaining = redis(["EVAL", reserve_script, 1, creditkey(uid)])
-            if remaining == -1:
+            if int(remaining) < 0:
                 edit(chat, mid, "⛔ You need at least 3 credits to receive a file.")
                 return
             try:
@@ -247,12 +244,14 @@ def callback(q):
                 redis(["INCRBY", creditkey(uid), 3])
                 edit(chat, mid, "❌ File delivery failed. Your 3 credits have been refunded.")
                 return
+            # Queue only the delivered copy. The source file remains available in bot storage.
             delete_at = int(__import__("time").time()) + 300
             redis(["ZADD", "scheduled_file_deletions", delete_at,
                    json.dumps({"chat_id": chat, "message_id": delivered["message_id"]})])
-            edit(chat, mid, f"✅ {c.upper()} / {k.upper()} file sent.\n3 credits deducted. Balance: {remaining}\n\nThis file will be automatically deleted in 5 minutes. Please save it before then.")
+            edit(chat, mid, f"✅ {c.upper()} / {k.upper()} file sent.\n3 credits deducted. Balance: {remaining}\n\nThis file will be automatically deleted after about 5 minutes. Please save it before then.")
         else:
             edit(chat, mid, "File not uploaded yet. Please contact Admin.")
+
     # Credit actions replace the menu message too.
     elif data == "credits:refer":
         me=tg("getMe")
@@ -286,7 +285,7 @@ def callback(q):
         elif data == "adm:refs":
             edit(chat, mid, f"Successful referrals: {get('stats:referrals') or '0'}")
         elif data == "adm:broadcast":
-            edit(chat, mid, "Use /broadcast then send your message. Use /cancelbroadcast to cancel.")
+            edit(chat, mid, "Use /broadcast, then send your message. Use /cancelbroadcast to cancel.")
 
 def document(msg):
     uid=str(msg["from"]["id"]); chat=msg["chat"]["id"]
@@ -307,22 +306,6 @@ def handle(update):
         elif "text" in m: command(m)
     elif "callback_query" in update: callback(update["callback_query"])
 
-def cleanup_expired_files():
-    now = int(__import__("time").time())
-    due = redis(["ZRANGEBYSCORE", "scheduled_file_deletions", "-inf", now, "LIMIT", 0, 100]) or []
-    deleted = 0
-    for raw in due:
-        try:
-            item = json.loads(raw)
-            tg("deleteMessage", {"chat_id": item["chat_id"], "message_id": item["message_id"]})
-            deleted += 1
-        except Exception:
-            # Keep failed entries queued so a later cron run can retry.
-            continue
-        redis(["ZREM", "scheduled_file_deletions", raw])
-    return deleted
-
-
 class handler(BaseHTTPRequestHandler):
     def respond(self,status,obj):
         body=json.dumps(obj).encode()
@@ -337,15 +320,6 @@ class handler(BaseHTTPRequestHandler):
                 result=tg("setWebhook",{"url":f"https://{host}/webhook"})
                 self.respond(200,{"ok":True,"result":result})
             except Exception as e: self.respond(500,{"ok":False,"error":str(e)})
-        elif path.endswith("/cleanup"):
-            supplied = self.headers.get("Authorization", "")
-            if not CRON_SECRET or supplied != f"Bearer {CRON_SECRET}":
-                self.respond(401, {"ok": False, "error": "Unauthorized"}); return
-            try:
-                count = cleanup_expired_files()
-                self.respond(200, {"ok": True, "deleted_files": count})
-            except Exception as e:
-                self.respond(500, {"ok": False, "error": str(e)})
         else: self.respond(200,{"ok":True,"service":"Niloy Bot","webhook":"POST /webhook"})
     def do_POST(self):
         try:
