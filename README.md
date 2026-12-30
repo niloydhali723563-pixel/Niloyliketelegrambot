@@ -8,6 +8,8 @@
 - `/admin`: owner-only panel.
 - `/addfile`: choose a colour, then FF MAX or FF INDIA; send the displayed command and upload a Telegram document.
 - `/addcredits USER_ID AMOUNT` and `/removecredits USER_ID AMOUNT`.
+- `/broadcast` then send a message to all users who have started the bot; `/broadcast your message` also works. `/cancelbroadcast` cancels a pending broadcast.
+- Each successfully delivered file costs 3 credits; failed deliveries are refunded.
 - Menu navigation edits the existing menu message instead of adding another menu message.
 - Delivered file messages are queued for automatic deletion after 300 seconds. The original file stored by the bot is not deleted.
 
