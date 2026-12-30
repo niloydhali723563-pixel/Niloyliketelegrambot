@@ -11,7 +11,6 @@ This bot reads these variables from its runtime environment:
 3. UPSTASH_REDIS_REST_TOKEN
    Your NEW Upstash Redis REST token.
 
-Also configure OWNER_ID and CRON_SECRET as described in README.md.
 
 SECURITY:
 The credentials previously pasted into chat should be considered exposed.
