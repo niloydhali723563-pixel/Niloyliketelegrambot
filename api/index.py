@@ -4,10 +4,10 @@ from urllib.parse import urlparse
 import requests
 
 # All credentials must be supplied as deployment environment variables.
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "9292973005:AAHDD3HqI3yjSt8mlnjHVANUkUq6smMear0")
-REDIS_URL = os.environ.get("UPSTASH_REDIS_REST_URL", "https://famous-tomcat-264145.upstash.io").rstrip("/")
-REDIS_TOKEN = os.environ.get("UPSTASH_REDIS_REST_TOKEN", "gQAAAAAABAfRAAIgcDEwMzBkYjVkYmQ0OGY0MzE2YTM2YjBjYjU1OWMzYjU5MQ")
-CRON_SECRET = os.environ.get("CRON_SECRET", "NILOY")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+REDIS_URL = os.environ.get("UPSTASH_REDIS_REST_URL", "").rstrip("/")
+REDIS_TOKEN = os.environ.get("UPSTASH_REDIS_REST_TOKEN", "")
+CRON_SECRET = os.environ.get("CRON_SECRET", "")
 OWNER_ID = str(os.environ.get("OWNER_ID", "8665018437"))
 API = f"https://api.telegram.org/bot{BOT_TOKEN}" if BOT_TOKEN else ""
 
@@ -87,7 +87,8 @@ def adminmenu():
         [{"text":"REMOVE CREDIT","callback_data":"adm:remove"}],
         [{"text":"USER STATS","callback_data":"adm:users"}],
         [{"text":"REFERRAL STATS","callback_data":"adm:refs"}],
-        [{"text":"ADD FILE","callback_data":"adm:file"}]]}
+        [{"text":"ADD FILE","callback_data":"adm:file"}],
+        [{"text":"BROADCAST","callback_data":"adm:broadcast"}]]}
 
 def admincolours():
     return {"inline_keyboard":[
@@ -103,6 +104,7 @@ def adminfiletypes(c):
 
 def first_start(msg):
     uid = str(msg["from"]["id"])
+    redis(["SADD", "bot:users", uid])
     user = msg["from"]
     new = setv(userkey(uid), json.dumps({"id":uid,"name":user.get("first_name",""),
                                          "username":user.get("username","")}), nx=True) == "OK"
@@ -122,6 +124,21 @@ def first_start(msg):
         "Welcome to Niloy Bot! 👇\n\nIMPORTANT: Any file you receive from this bot will be automatically deleted after 5 minutes. Please save it before then.",
         home(),
     )
+
+def broadcast_message(admin_chat, message):
+    if not message.strip():
+        send(admin_chat, "Broadcast message cannot be empty.")
+        return
+    users = redis(["SMEMBERS", "bot:users"]) or []
+    sent = failed = 0
+    for target in users:
+        try:
+            send(int(target), message)
+            sent += 1
+        except Exception:
+            failed += 1
+    send(admin_chat, f"📢 Broadcast finished.\nSent: {sent}\nFailed: {failed}\nTotal: {len(users)}")
+
 
 def command(msg):
     chat = msg["chat"]["id"]; uid = str(msg["from"]["id"])
@@ -165,6 +182,31 @@ def command(msg):
         send(chat,f"Updated {target}. New balance: {updated}")
         send(int(target),f"Your credit balance is now {updated}.")
         return
+    if cmd == "/broadcast":
+        if not owner(uid):
+            send(chat, "⛔ Access Denied")
+            return
+        if len(parts) > 1:
+            broadcast_message(chat, " ".join(parts[1:]))
+        else:
+            setv(f"broadcast:pending:{uid}", "1")
+            send(chat, "Send the broadcast message now. Use /cancelbroadcast to cancel.")
+        return
+    if cmd == "/cancelbroadcast":
+        if not owner(uid):
+            send(chat, "⛔ Access Denied")
+            return
+        redis(["DEL", f"broadcast:pending:{uid}"])
+        send(chat, "Broadcast cancelled.")
+        return
+    if owner(uid) and get(f"broadcast:pending:{uid}"):
+        if text.startswith("/"):
+            redis(["DEL", f"broadcast:pending:{uid}"])
+            send(chat, "Broadcast cancelled because a command was received.")
+            return
+        redis(["DEL", f"broadcast:pending:{uid}"])
+        broadcast_message(chat, text)
+        return
     if cmd == "/help": send(chat,"Use /start to open the menu.")
 
 def callback(q):
@@ -190,15 +232,27 @@ def callback(q):
         _, c, k=data.split(":")
         fid=get(f"file:{c}:{k}")
         if fid:
-            delivered = tg("sendDocument", {"chat_id": chat, "document": fid})
-            # Queue only the delivered copy. The source file remains available in bot storage.
+            reserve_script = """
+            local balance = tonumber(redis.call('GET', KEYS[1]) or '0')
+            if balance < 3 then return -1 end
+            return redis.call('DECRBY', KEYS[1], 3)
+            """
+            remaining = redis(["EVAL", reserve_script, 1, creditkey(uid)])
+            if remaining == -1:
+                edit(chat, mid, "⛔ You need at least 3 credits to receive a file.")
+                return
+            try:
+                delivered = tg("sendDocument", {"chat_id": chat, "document": fid})
+            except Exception:
+                redis(["INCRBY", creditkey(uid), 3])
+                edit(chat, mid, "❌ File delivery failed. Your 3 credits have been refunded.")
+                return
             delete_at = int(__import__("time").time()) + 300
             redis(["ZADD", "scheduled_file_deletions", delete_at,
                    json.dumps({"chat_id": chat, "message_id": delivered["message_id"]})])
-            edit(chat, mid, f"✅ {c.upper()} / {k.upper()} file sent.\n\nThis file will be automatically deleted in 5 minutes. Please save it before then.")
+            edit(chat, mid, f"✅ {c.upper()} / {k.upper()} file sent.\n3 credits deducted. Balance: {remaining}\n\nThis file will be automatically deleted in 5 minutes. Please save it before then.")
         else:
             edit(chat, mid, "File not uploaded yet. Please contact Admin.")
-
     # Credit actions replace the menu message too.
     elif data == "credits:refer":
         me=tg("getMe")
@@ -231,6 +285,8 @@ def callback(q):
             edit(chat, mid, f"Total users: {get('stats:users') or '0'}")
         elif data == "adm:refs":
             edit(chat, mid, f"Successful referrals: {get('stats:referrals') or '0'}")
+        elif data == "adm:broadcast":
+            edit(chat, mid, "Use /broadcast then send your message. Use /cancelbroadcast to cancel.")
 
 def document(msg):
     uid=str(msg["from"]["id"]); chat=msg["chat"]["id"]
